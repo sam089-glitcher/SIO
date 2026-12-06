@@ -1,0 +1,648 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SocialPlatform {
+  INSTAGRAM
+  REDDIT
+  LINKEDIN
+  X
+}
+
+enum ConnectionStatus {
+  CONNECTED
+  PENDING_APPROVAL
+  UNAVAILABLE
+  ERROR
+  DISCONNECTED
+}
+
+enum LoginStatus {
+  DISCONNECTED
+  AWAITING_MANUAL_LOGIN
+  LOGGED_IN
+  EXPIRED
+  CHALLENGE_REQUIRED
+}
+
+enum SessionStatus {
+  NONE
+  ACTIVE
+  EXPIRED
+  REAUTH_REQUIRED
+  ERROR
+}
+
+enum CollectionStatus {
+  NOT_VERIFIED
+  VERIFIED_ACCESSIBLE
+  RESTRICTED_BY_PLATFORM
+  RATE_LIMITED
+  CAPTCHA_BLOCKED
+}
+
+enum ProcessingStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  ANALYSED
+  FAILED
+  ARCHIVED
+}
+
+enum JobType {
+  INGESTION
+  AI_ANALYSIS
+  RETENTION_CLEANUP
+  SESSION_HEALTH
+}
+
+enum JobStatus {
+  QUEUED
+  ACTIVE
+  COMPLETED
+  FAILED
+  RETRYING
+  CANCELLED
+}
+
+enum ReviewStatus {
+  PENDING
+  IN_REVIEW
+  APPROVED
+  REJECTED
+  FLAGGED
+  ESCALATED
+  RESOLVED
+}
+
+enum ReviewPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT_SAFETY
+}
+
+enum SafetyLevel {
+  NONE
+  MODERATE
+  HIGH
+  CRITICAL_SAFETY
+}
+
+enum SentimentLabel {
+  POSITIVE
+  NEUTRAL
+  NEGATIVE
+  MIXED
+}
+
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  ARCHIVED
+}
+
+enum LeadIntent {
+  INFORMATION_INQUIRY
+  SERVICE_SEEKING
+  HIGH_INTENT_BUYER
+}
+
+enum LeadReviewStatus {
+  NEW
+  QUALIFIED
+  DISMISSED
+}
+
+model Organisation {
+  id                     String   @id @default(uuid()) @db.Uuid
+  name                   String
+  slug                   String   @unique
+  defaultNiche           String   @default("Public awareness and community intelligence")
+  retentionDays          Int      @default(90)
+  requireHumanApproval   Boolean  @default(true)
+  aggregateSensitiveOnly Boolean  @default(true)
+  aiProvider             String   @default("local_nlp")
+  aiModel                String   @default("sio-hybrid-nlp-v1")
+  aiEndpoint             String?
+  encryptedAiApiKey      String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  deletedAt              DateTime?
+
+  users               User[]
+  roles               Role[]
+  platformConnections PlatformConnection[]
+  monitoringTasks     MonitoringTask[]
+  discoveredContents  DiscoveredContent[]
+  aiAnalyses          AIAnalysis[]
+  topics              Topic[]
+  topicClusters       TopicCluster[]
+  processingJobs      ProcessingJob[]
+  reviewQueues        ReviewQueue[]
+  campaigns           Campaign[]
+  consentRecords      ConsentRecord[]
+  auditLogs           AuditLog[]
+  notifications       Notification[]
+  leadSignals         LeadSignal[]
+
+  @@index([deletedAt])
+}
+
+model Role {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String?  @db.Uuid
+  name           String
+  description    String?
+  isSystem       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organisation Organisation?    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  permissions  RolePermission[]
+  users        User[]
+
+  @@unique([organisationId, name])
+  @@index([name])
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  description String
+  module      String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId       String @db.Uuid
+  permissionId String @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @db.Uuid
+  roleId         String    @db.Uuid
+  email          String    @unique
+  passwordHash   String
+  fullName       String
+  isActive       Boolean   @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  organisation    Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  role            Role             @relation(fields: [roleId], references: [id])
+  createdTasks    MonitoringTask[] @relation("TaskCreator")
+  assignedReviews ReviewQueue[]    @relation("ReviewAssignee")
+  reviewDecisions ReviewDecision[]
+  createdCampaigns Campaign[]      @relation("CampaignCreator")
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+  reviewedLeadSignals LeadSignal[] @relation("LeadReviewer")
+
+  @@index([organisationId])
+  @@index([roleId])
+  @@index([deletedAt])
+}
+
+model PlatformConnection {
+  id                    String           @id @default(uuid()) @db.Uuid
+  organisationId        String           @db.Uuid
+  platform              SocialPlatform
+  status                ConnectionStatus @default(DISCONNECTED)
+  accessMode            String           @default("browser_session")
+  loginStatus           LoginStatus      @default(DISCONNECTED)
+  sessionStatus         SessionStatus    @default(NONE)
+  collectionVerified    Boolean          @default(false)
+  collectionStatus      CollectionStatus @default(NOT_VERIFIED)
+  officialWebsiteUrl    String?
+  profileDirKey         String?
+  accountLabel          String?
+  permissions           String[]         @default([])
+  encryptedSessionState String?
+  encryptedCredentials  String?
+  rateLimitRemaining    Int?
+  rateLimitLimit        Int?
+  rateLimitResetAt      DateTime?
+  lastSessionCheckAt    DateTime?
+  lastSyncedAt          DateTime?
+  lastError             String?
+  metadata              Json?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+  deletedAt             DateTime?
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, platform])
+  @@index([organisationId, status])
+  @@index([organisationId, sessionStatus])
+  @@index([deletedAt])
+}
+
+model MonitoringTask {
+  id               String           @id @default(uuid()) @db.Uuid
+  organisationId   String           @db.Uuid
+  createdById      String           @db.Uuid
+  name             String
+  niche            String
+  platforms        SocialPlatform[]
+  frequencyMinutes Int              @default(60)
+  dateFrom         DateTime?
+  dateTo           DateTime?
+  retentionDays    Int              @default(90)
+  searchConfig     Json?
+  isActive         Boolean          @default(true)
+  lastRunAt        DateTime?
+  nextRunAt        DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  deletedAt        DateTime?
+
+  organisation       Organisation        @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  createdBy          User                @relation("TaskCreator", fields: [createdById], references: [id])
+  keywords           TaskKeyword[]
+  discoveredContents DiscoveredContent[]
+  processingJobs     ProcessingJob[]
+
+  @@index([organisationId, isActive])
+  @@index([nextRunAt])
+  @@index([deletedAt])
+}
+
+model TaskKeyword {
+  id        String   @id @default(uuid()) @db.Uuid
+  taskId    String   @db.Uuid
+  term      String
+  kind      String   @default("keyword") // keyword | hashtag | topic
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  task MonitoringTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, term, kind])
+  @@index([taskId])
+}
+
+model DiscoveredContent {
+  id                 String           @id @default(uuid()) @db.Uuid
+  organisationId     String           @db.Uuid
+  taskId             String           @db.Uuid
+  platform           SocialPlatform
+  externalId         String
+  contentHash        String
+  postUrl            String
+  title              String?
+  text               String
+  communityOrChannel String?
+  hashtags           String[]         @default([])
+  publishedAt        DateTime
+  processingStatus   ProcessingStatus @default(PENDING)
+  isDuplicate        Boolean          @default(false)
+  duplicateOfId      String?          @db.Uuid
+  expiresAt          DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  deletedAt          DateTime?
+
+  organisation  Organisation      @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  task          MonitoringTask    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  duplicateOf   DiscoveredContent? @relation("ContentDuplicates", fields: [duplicateOfId], references: [id])
+  duplicates    DiscoveredContent[] @relation("ContentDuplicates")
+  metadata      ContentMetadata?
+  comments      CommentRecord[]
+  aiAnalysis    AIAnalysis?
+  reviewQueue   ReviewQueue?
+  leadSignals   LeadSignal[]
+
+  @@unique([organisationId, platform, externalId])
+  @@index([organisationId, platform, publishedAt])
+  @@index([organisationId, contentHash])
+  @@index([organisationId, processingStatus])
+  @@index([taskId])
+  @@index([expiresAt])
+  @@index([deletedAt])
+}
+
+model ContentMetadata {
+  id              String   @id @default(uuid()) @db.Uuid
+  contentId       String   @unique @db.Uuid
+  likeCount       Int      @default(0)
+  commentCount    Int      @default(0)
+  shareCount      Int      @default(0)
+  viewCount       Int      @default(0)
+  engagementScore Float    @default(0)
+  connectorName   String
+  accessMode      String
+  apiEndpoint     String
+  topicMetadata   Json?
+  provenance      Json
+  fetchedAt       DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  content DiscoveredContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@index([engagementScore])
+}
+
+model CommentRecord {
+  id          String   @id @default(uuid()) @db.Uuid
+  contentId   String   @db.Uuid
+  externalId  String
+  text        String
+  likeCount   Int      @default(0)
+  publishedAt DateTime
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  content DiscoveredContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  leadSignal LeadSignal?
+
+  @@unique([contentId, externalId])
+  @@index([contentId])
+}
+
+model TopicCluster {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @db.Uuid
+  name           String
+  description    String?
+  trendScore     Float    @default(0)
+  postCount      Int      @default(0)
+  keywords       String[] @default([])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  topics       Topic[]
+
+  @@unique([organisationId, name])
+  @@index([organisationId, trendScore])
+}
+
+model Topic {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @db.Uuid
+  clusterId      String?  @db.Uuid
+  name           String
+  slug           String
+  mentionCount   Int      @default(0)
+  isSensitive    Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organisation Organisation  @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  cluster      TopicCluster? @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  analyses     AIAnalysis[]
+
+  @@unique([organisationId, slug])
+  @@index([organisationId, mentionCount])
+}
+
+model AIAnalysis {
+  id                        String         @id @default(uuid()) @db.Uuid
+  organisationId            String         @db.Uuid
+  contentId                 String         @unique @db.Uuid
+  primaryTopicId            String?        @db.Uuid
+  provider                  String
+  model                     String
+  sentiment                 SentimentLabel
+  sentimentScore            Float
+  confidence                Float
+  uncertaintyNotes          String?
+  extractedKeywords         String[]       @default([])
+  identifiedQuestions       String[]       @default([])
+  contentGaps               String[]       @default([])
+  engagementInsight         String?
+  trendSignal               String?
+  educationalRecommendation String?
+  humanReviewRecommended    Boolean        @default(false)
+  safetyLevel               SafetyLevel    @default(NONE)
+  safetyEscalationReason    String?
+  evidenceSnippets          Json
+  rawMetadata               Json?
+  analysedAt                DateTime       @default(now())
+  createdAt                 DateTime       @default(now())
+  updatedAt                 DateTime       @updatedAt
+
+  organisation Organisation      @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  content      DiscoveredContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  primaryTopic Topic?            @relation(fields: [primaryTopicId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, sentiment])
+  @@index([organisationId, safetyLevel])
+  @@index([primaryTopicId])
+}
+
+model ProcessingJob {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @db.Uuid
+  taskId         String?   @db.Uuid
+  bullJobId      String?
+  jobType        JobType
+  status         JobStatus @default(QUEUED)
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(3)
+  payload        Json?
+  resultSummary  Json?
+  errorMessage   String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organisation Organisation    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  task         MonitoringTask? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, status])
+  @@index([taskId, createdAt])
+  @@index([bullJobId])
+}
+
+model ReviewQueue {
+  id                    String         @id @default(uuid()) @db.Uuid
+  organisationId        String         @db.Uuid
+  contentId             String         @unique @db.Uuid
+  assignedToId          String?        @db.Uuid
+  status                ReviewStatus   @default(PENDING)
+  priority              ReviewPriority @default(NORMAL)
+  safetyEscalation      Boolean        @default(false)
+  educationalSuggestion String?
+  internalNotes         String?
+  resolvedAt            DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  organisation Organisation      @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  content      DiscoveredContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  assignedTo   User?             @relation("ReviewAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  decisions    ReviewDecision[]
+
+  @@index([organisationId, status, priority])
+  @@index([assignedToId])
+}
+
+model ReviewDecision {
+  id            String       @id @default(uuid()) @db.Uuid
+  reviewQueueId String       @db.Uuid
+  reviewerId    String       @db.Uuid
+  action        ReviewStatus
+  notes         String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  reviewQueue ReviewQueue @relation(fields: [reviewQueueId], references: [id], onDelete: Cascade)
+  reviewer    User        @relation(fields: [reviewerId], references: [id])
+
+  @@index([reviewQueueId, createdAt])
+}
+
+model Campaign {
+  id                 String         @id @default(uuid()) @db.Uuid
+  organisationId     String         @db.Uuid
+  createdById        String         @db.Uuid
+  name               String
+  objective          String
+  targetTopic        String
+  educationalContent String
+  status             CampaignStatus @default(DRAFT)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  deletedAt          DateTime?
+
+  organisation   Organisation    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  createdBy      User            @relation("CampaignCreator", fields: [createdById], references: [id])
+  landingPage    LandingPage?
+  consentRecords ConsentRecord[]
+  leadSignals    LeadSignal[]
+
+  @@index([organisationId, status])
+  @@index([deletedAt])
+}
+
+model LeadSignal {
+  id                     String           @id @default(uuid()) @db.Uuid
+  organisationId         String           @db.Uuid
+  contentId              String           @db.Uuid
+  commentId              String           @unique @db.Uuid
+  leadIntent             LeadIntent
+  leadScore              Float
+  reason                 String
+  matchedKeywords        String[]         @default([])
+  suggestedResponseTopic String?
+  status                 LeadReviewStatus @default(NEW)
+  campaignId             String?          @db.Uuid
+  reviewedById           String?          @db.Uuid
+  reviewedAt             DateTime?
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+
+  organisation Organisation      @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  content      DiscoveredContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  comment      CommentRecord     @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  campaign     Campaign?         @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  reviewedBy   User?             @relation("LeadReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, status, createdAt])
+  @@index([organisationId, leadScore])
+}
+
+model LandingPage {
+  id               String   @id @default(uuid()) @db.Uuid
+  campaignId       String   @unique @db.Uuid
+  slug             String   @unique
+  headline         String
+  description      String
+  consentText      String
+  privacyNoticeUrl String?
+  visitCount       Int      @default(0)
+  isPublished      Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  campaign       Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  consentRecords ConsentRecord[]
+}
+
+// Stored separately from content discovery and general analytics for DPDPA data minimisation.
+model ConsentRecord {
+  id              String    @id @default(uuid()) @db.Uuid
+  organisationId  String    @db.Uuid
+  campaignId      String    @db.Uuid
+  landingPageId   String    @db.Uuid
+  displayName     String?
+  contactEmail    String
+  consentGiven    Boolean   @default(true)
+  consentVersion  String
+  purposeAgreed   String
+  preferredTopics String[]  @default([])
+  ipHash          String?
+  withdrawnAt     DateTime?
+  erasedAt        DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  campaign     Campaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  landingPage  LandingPage  @relation(fields: [landingPageId], references: [id], onDelete: Cascade)
+
+  @@index([organisationId, campaignId])
+  @@index([contactEmail])
+  @@index([withdrawnAt])
+}
+
+model AuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @db.Uuid
+  userId         String?  @db.Uuid
+  action         String
+  resourceType   String
+  resourceId     String?
+  details        Json?
+  ipHash         String?
+  createdAt      DateTime @default(now())
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, createdAt])
+  @@index([resourceType, resourceId])
+}
+
+model Notification {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @db.Uuid
+  userId         String?   @db.Uuid
+  title          String
+  message        String
+  severity       String    @default("info") // info | warning | safety_alert | error
+  linkUrl        String?
+  readAt         DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, readAt, createdAt])
+}

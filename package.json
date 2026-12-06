@@ -1,0 +1,41 @@
+{
+  "name": "social-intelligence-os",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Social Intelligence OS (SIO) — Production-ready multi-platform social listening & AI intelligence SaaS platform",
+  "workspaces": [
+    "shared",
+    "backend",
+    "workers",
+    "frontend"
+  ],
+  "scripts": {
+    "prisma:generate": "npx prisma generate --schema=prisma/schema.prisma",
+    "prisma:migrate": "npx prisma migrate dev --schema=prisma/schema.prisma",
+    "prisma:deploy": "npx prisma migrate deploy --schema=prisma/schema.prisma",
+    "prisma:seed": "npx tsx prisma/seed.ts",
+    "build:shared": "npm run build --workspace=shared",
+    "build:backend": "npm run build --workspace=backend",
+    "build:workers": "npm run build --workspace=workers",
+    "build:frontend": "npm run build --workspace=frontend",
+    "build": "npm run build:shared && npm run build:backend && npm run build:workers && npm run build:frontend",
+    "dev:backend": "npm run dev --workspace=backend",
+    "dev:workers": "npm run dev --workspace=workers",
+    "dev:frontend": "npm run dev --workspace=frontend",
+    "test:backend": "npm run test --workspace=backend",
+    "test:workers": "npm run test --workspace=workers",
+    "test:frontend": "npm run test --workspace=frontend",
+    "test": "npm run test:backend && npm run test:workers"
+  },
+  "devDependencies": {
+    "prisma": "^6.6.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3"
+  }
+}
