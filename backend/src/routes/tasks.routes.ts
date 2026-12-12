@@ -1,6 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { Router } from 'express';
-import { CreateTaskSchema, UpdateTaskSchema } from '@sio/shared';
+import {
+  CreateTaskSchema,
+  SocialPlatform,
+  UpdateTaskSchema,
+  assessTaskPlatformCapability,
+} from '@sio/shared';
 import { prisma } from '../db/prisma';
 import { authenticate, requirePermission } from '../middleware/auth';
 import { AppError, asyncHandler } from '../middleware/errorHandler';
@@ -11,6 +16,20 @@ import { checkRedisHealth, getIngestionQueue } from '../services/queue';
 export const tasksRouter = Router();
 
 async function enqueueTaskRun(organisationId: string, taskId: string, userId?: string) {
+  const inFlight = await prisma.processingJob.findFirst({
+    where: {
+      organisationId,
+      taskId,
+      jobType: 'INGESTION',
+      status: { in: ['QUEUED', 'ACTIVE', 'RETRYING'] },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  if (inFlight) {
+    return { job: inFlight, queued: true, deduplicated: true };
+  }
+
   const jobRecord = await prisma.processingJob.create({
     data: {
       organisationId,
@@ -33,18 +52,42 @@ async function enqueueTaskRun(organisationId: string, taskId: string, userId?: s
     return { job: { ...jobRecord, status: 'FAILED' }, queued: false };
   }
 
-  const bullJob = await getIngestionQueue().add('run-monitoring-task', {
-    processingJobId: jobRecord.id,
-    organisationId,
-    taskId,
-  });
+  const bullJob = await getIngestionQueue().add(
+    'run-monitoring-task',
+    {
+      processingJobId: jobRecord.id,
+      organisationId,
+      taskId,
+    },
+    {
+      jobId: `ingestion-${jobRecord.id}`,
+    }
+  );
 
   const updated = await prisma.processingJob.update({
     where: { id: jobRecord.id },
     data: { bullJobId: String(bullJob.id) },
   });
 
-  return { job: updated, queued: true };
+  return { job: updated, queued: true, deduplicated: false };
+}
+
+function evaluateTaskAssessments(params: {
+  platforms: SocialPlatform[];
+  keywords: string[];
+  hashtags: string[];
+  searchConfig?: unknown;
+}) {
+  const assessments = params.platforms.map((platform) =>
+    assessTaskPlatformCapability({
+      platform,
+      keywords: params.keywords,
+      hashtags: params.hashtags,
+      searchConfig: params.searchConfig,
+    })
+  );
+  const warnings = assessments.flatMap((a) => a.warnings);
+  return { assessments, warnings };
 }
 
 tasksRouter.post(
@@ -54,6 +97,20 @@ tasksRouter.post(
   asyncHandler(async (req, res) => {
     const body = CreateTaskSchema.parse(sanitizeDeep(req.body));
     const orgId = req.auth!.organisationId;
+
+    const { assessments, warnings } = evaluateTaskAssessments({
+      platforms: body.platforms as SocialPlatform[],
+      keywords: body.keywords,
+      hashtags: body.hashtags,
+      searchConfig: body.searchConfig,
+    });
+    if (assessments.every((a) => !a.executable)) {
+      throw new AppError(
+        assessments.map((a) => `${a.platform}: ${a.blockingReason || 'Unsupported'}`).join(' | '),
+        422,
+        'UNSUPPORTED_TASK_CONFIGURATION'
+      );
+    }
 
     const nextRunAt = body.isActive
       ? new Date(Date.now() + body.frequencyMinutes * 60 * 1000)
@@ -102,7 +159,7 @@ tasksRouter.post(
       initialRun = await enqueueTaskRun(orgId, task.id, req.auth!.userId);
     }
 
-    return res.status(201).json({ task, initialRun });
+    return res.status(201).json({ task, initialRun, capabilityAssessments: assessments, warnings });
   })
 );
 
@@ -124,7 +181,19 @@ tasksRouter.get(
       orderBy: { createdAt: 'desc' },
     });
 
-    return res.json({ tasks });
+    const enriched = tasks.map((t) => {
+      const kws = t.keywords.filter((k) => k.kind === 'keyword').map((k) => k.term);
+      const hts = t.keywords.filter((k) => k.kind === 'hashtag').map((k) => k.term);
+      const { assessments, warnings } = evaluateTaskAssessments({
+        platforms: t.platforms as SocialPlatform[],
+        keywords: kws,
+        hashtags: hts,
+        searchConfig: t.searchConfig,
+      });
+      return { ...t, capabilityAssessments: assessments, warnings };
+    });
+
+    return res.json({ tasks: enriched });
   })
 );
 

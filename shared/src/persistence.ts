@@ -30,6 +30,8 @@ export interface AIAnalyzeResponseItem {
   }>;
 }
 
+const MAX_DATABASE_INT = 2_147_483_647;
+
 export function computeContentHash(text: string): string {
   const normalized = text
     .toLowerCase()
@@ -37,6 +39,37 @@ export function computeContentHash(text: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+
+function isPersistableComment(platform: string, text: string, metadata?: Record<string, unknown>): boolean {
+  const value = text.replace(/\s+/g, ' ').trim();
+  if (value.length < 2 || value.length > 4000) return false;
+  if (platform !== 'INSTAGRAM') return true;
+  if (/^\s*[\d,.]+\s*[KMB]?\s*$/i.test(value) || /^\s*\d+\s*[smhdw]\s*$/i.test(value)) return false;
+  if (/^(?:reply|see translation|view replies?(?:\s*\(\d+\))?|liked by .+|audio|more|follow|like|share|comment|save)$/i.test(value)) return false;
+  const author = String(metadata?.author || metadata?.username || '').replace(/^@/, '').trim();
+  return !author || value.toLowerCase() !== author.toLowerCase();
+}
+
+export function finiteEngagementCount(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.min(Math.floor(value), MAX_DATABASE_INT)
+    : fallback;
+}
+
+function optionalFiniteEngagementCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.min(Math.floor(value), MAX_DATABASE_INT)
+    : undefined;
+}
+
+function safeValidDate(value: unknown, fallback = new Date()): Date {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value;
+  if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value);
+    if (Number.isFinite(parsed.getTime())) return parsed;
+  }
+  return fallback;
 }
 
 function slugifyTopic(name: string): string {
@@ -85,29 +118,40 @@ export async function persistIngestedPosts(
       select: { id: true, processingStatus: true },
     });
     if (existingByExternal) {
-      const likes = post.engagement.likes || 0;
-      const comments = post.engagement.comments || 0;
-      const shares = post.engagement.shares || 0;
-      const views = post.engagement.views || 0;
+      const likes = finiteEngagementCount(post.engagement.likes);
+      const shares = finiteEngagementCount(post.engagement.shares);
+      const views = finiteEngagementCount(post.engagement.views);
+      const validComments = post.comments.filter((cm) => isPersistableComment(post.platform, cm.text, cm.metadata));
+      const comments = optionalFiniteEngagementCount(post.engagement.comments) ?? validComments.length;
       const engagementScore = Number((likes + comments * 2 + shares * 3 + Math.log10(Math.max(1, views))).toFixed(2));
+      const sourceProvider =
+        post.provenance.sourceProvider ||
+        (post.provenance.accessMode === 'agent_reach' ? 'agent_reach' : 'legacy_playwright');
+      const sourceBackend = post.provenance.backend || null;
+      const commentsExtractionStatus =
+        post.provenance.commentsStatus || (validComments.length > 0 ? 'COLLECTED' : 'NONE');
+      const safePublishedAt = safeValidDate(post.publishedAt);
+      const safeFetchedAt = safeValidDate(post.provenance.fetchedAt);
       await prisma.discoveredContent.update({
         where: { id: existingByExternal.id },
         data: {
           postUrl: post.postUrl, title: post.title || null, text: post.text,
-          communityOrChannel: post.communityOrChannel || null, hashtags: post.hashtags, publishedAt: post.publishedAt,
+          communityOrChannel: post.communityOrChannel || null, hashtags: post.hashtags, publishedAt: safePublishedAt,
           metadata: { upsert: {
-            update: { likeCount: likes, commentCount: comments, shareCount: shares, viewCount: views, engagementScore, topicMetadata: post.topicMetadata ? post.topicMetadata as Prisma.InputJsonValue : undefined, provenance: post.provenance as unknown as Prisma.InputJsonValue, fetchedAt: new Date(post.provenance.fetchedAt) },
-            create: { likeCount: likes, commentCount: comments, shareCount: shares, viewCount: views, engagementScore, connectorName: post.provenance.connector, accessMode: post.provenance.accessMode, apiEndpoint: post.provenance.apiEndpoint, topicMetadata: post.topicMetadata ? post.topicMetadata as Prisma.InputJsonValue : undefined, provenance: post.provenance as unknown as Prisma.InputJsonValue, fetchedAt: new Date(post.provenance.fetchedAt) },
+            update: { likeCount: likes, commentCount: comments, shareCount: shares, viewCount: views, engagementScore, sourceProvider, sourceBackend, commentsExtractionStatus, topicMetadata: post.topicMetadata ? post.topicMetadata as Prisma.InputJsonValue : undefined, provenance: post.provenance as unknown as Prisma.InputJsonValue, fetchedAt: safeFetchedAt },
+            create: { likeCount: likes, commentCount: comments, shareCount: shares, viewCount: views, engagementScore, connectorName: post.provenance.connector, accessMode: post.provenance.accessMode, apiEndpoint: post.provenance.apiEndpoint, sourceProvider, sourceBackend, commentsExtractionStatus, topicMetadata: post.topicMetadata ? post.topicMetadata as Prisma.InputJsonValue : undefined, provenance: post.provenance as unknown as Prisma.InputJsonValue, fetchedAt: safeFetchedAt },
           }},
         },
       });
       let addedComment = false;
-      for (const cm of post.comments) {
+      for (const cm of validComments) {
+        const commentLikes = finiteEngagementCount(cm.likeCount);
+        const commentPublishedAt = safeValidDate(cm.publishedAt, safePublishedAt);
         const found = await prisma.commentRecord.findUnique({ where: { contentId_externalId: { contentId: existingByExternal.id, externalId: cm.externalId } }, select: { id: true } });
         await prisma.commentRecord.upsert({
           where: { contentId_externalId: { contentId: existingByExternal.id, externalId: cm.externalId } },
-          update: { text: cm.text, likeCount: cm.likeCount || 0, publishedAt: cm.publishedAt, metadata: cm.metadata ? cm.metadata as Prisma.InputJsonValue : undefined },
-          create: { contentId: existingByExternal.id, externalId: cm.externalId, text: cm.text, likeCount: cm.likeCount || 0, publishedAt: cm.publishedAt, metadata: cm.metadata ? cm.metadata as Prisma.InputJsonValue : undefined },
+          update: { text: cm.text, likeCount: commentLikes, publishedAt: commentPublishedAt, metadata: cm.metadata ? cm.metadata as Prisma.InputJsonValue : undefined },
+          create: { contentId: existingByExternal.id, externalId: cm.externalId, text: cm.text, likeCount: commentLikes, publishedAt: commentPublishedAt, metadata: cm.metadata ? cm.metadata as Prisma.InputJsonValue : undefined },
         });
         if (!found) addedComment = true;
       }
@@ -117,6 +161,7 @@ export async function persistIngestedPosts(
       } else {
         skippedCount += 1;
       }
+      await prisma.contentMetadata.updateMany({ where: { contentId: existingByExternal.id }, data: { commentCount: comments } });
       continue;
     }
 
@@ -133,13 +178,24 @@ export async function persistIngestedPosts(
     const isDuplicate = Boolean(existingByHash);
     if (isDuplicate) duplicateCount += 1;
 
-    const likes = post.engagement.likes || 0;
-    const comments = post.engagement.comments || 0;
-    const shares = post.engagement.shares || 0;
-    const views = post.engagement.views || 0;
+    const validNewComments = post.comments.filter((cm) =>
+      isPersistableComment(post.platform, cm.text, cm.metadata)
+    );
+    const likes = finiteEngagementCount(post.engagement.likes);
+    const comments = finiteEngagementCount(post.engagement.comments, validNewComments.length);
+    const shares = finiteEngagementCount(post.engagement.shares);
+    const views = finiteEngagementCount(post.engagement.views);
     const engagementScore = Number(
       (likes + comments * 2 + shares * 3 + Math.log10(Math.max(1, views))).toFixed(2)
     );
+    const sourceProvider =
+      post.provenance.sourceProvider ||
+      (post.provenance.accessMode === 'agent_reach' ? 'agent_reach' : 'legacy_playwright');
+    const sourceBackend = post.provenance.backend || null;
+    const commentsExtractionStatus =
+      post.provenance.commentsStatus || (validNewComments.length > 0 ? 'COLLECTED' : 'NONE');
+    const safePublishedAt = safeValidDate(post.publishedAt);
+    const safeFetchedAt = safeValidDate(post.provenance.fetchedAt);
 
     const created = await prisma.discoveredContent.create({
       data: {
@@ -153,7 +209,7 @@ export async function persistIngestedPosts(
         text: post.text,
         communityOrChannel: post.communityOrChannel || null,
         hashtags: post.hashtags,
-        publishedAt: post.publishedAt,
+        publishedAt: safePublishedAt,
         processingStatus: 'QUEUED',
         isDuplicate,
         duplicateOfId: existingByHash?.id || null,
@@ -168,22 +224,25 @@ export async function persistIngestedPosts(
             connectorName: post.provenance.connector,
             accessMode: post.provenance.accessMode,
             apiEndpoint: post.provenance.apiEndpoint,
+            sourceProvider,
+            sourceBackend,
+            commentsExtractionStatus,
             topicMetadata: post.topicMetadata
               ? (post.topicMetadata as Prisma.InputJsonValue)
               : undefined,
             provenance: post.provenance as unknown as Prisma.InputJsonValue,
-            fetchedAt: new Date(post.provenance.fetchedAt),
+            fetchedAt: safeFetchedAt,
           },
         },
         comments:
-          post.comments.length > 0
+          validNewComments.length > 0
             ? {
                 createMany: {
-                  data: post.comments.map((cm) => ({
+                  data: validNewComments.map((cm) => ({
                     externalId: cm.externalId,
                     text: cm.text,
-                    likeCount: cm.likeCount || 0,
-                    publishedAt: cm.publishedAt,
+                    likeCount: finiteEngagementCount(cm.likeCount),
+                    publishedAt: safeValidDate(cm.publishedAt, safePublishedAt),
                     metadata: cm.metadata
                       ? (cm.metadata as Prisma.InputJsonValue)
                       : undefined,

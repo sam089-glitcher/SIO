@@ -1,13 +1,19 @@
 import type { Metadata } from 'next';
-import { DM_Sans, Space_Grotesk } from 'next/font/google';
+import { Bebas_Neue, Inter } from 'next/font/google';
 import { AuthProvider } from '@/components/AuthProvider';
 import { ToastProvider } from '@/components/ToastProvider';
 import './globals.css';
 
-const dmSans = DM_Sans({ subsets: ['latin'], variable: '--font-dm-sans' });
-const spaceGrotesk = Space_Grotesk({
+const inter = Inter({
   subsets: ['latin'],
-  variable: '--font-space-grotesk',
+  variable: '--font-inter',
+  display: 'swap',
+});
+const bebasNeue = Bebas_Neue({
+  subsets: ['latin'],
+  weight: '400',
+  variable: '--font-bebas-neue',
+  display: 'swap',
 });
 
 export const metadata: Metadata = {
@@ -18,8 +24,8 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${dmSans.variable} ${spaceGrotesk.variable} dark`}>
-      <body className="min-h-screen bg-background font-sans text-[#fff6f6] antialiased">
+    <html lang="en" className={`${inter.variable} ${bebasNeue.variable} dark`}>
+      <body className={`${inter.className} min-h-screen bg-background font-sans text-[#fff6f6] antialiased`}>
         <ToastProvider>
           <AuthProvider>{children}</AuthProvider>
         </ToastProvider>

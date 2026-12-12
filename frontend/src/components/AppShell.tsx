@@ -27,7 +27,8 @@ import { useAuth } from './AuthProvider';
 import { LoadingPanel } from './ui/primitives';
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Overview', icon: Home },
+  { href: '/', label: 'Search Engine', icon: Search },
+  { href: '/overview', label: 'Overview', icon: Home },
   { href: '/tasks', label: 'Tasks', icon: ListChecks },
   { href: '/platforms', label: 'Platforms', icon: Plug },
   { href: '/discovery', label: 'Discovery', icon: Radar },
@@ -110,7 +111,7 @@ export function AppShell({
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const q = quickSearch.trim();
-    router.push(q ? `/discovery?q=${encodeURIComponent(q)}` : '/discovery');
+    router.push(q ? `/?q=${encodeURIComponent(q)}` : '/');
   }
 
   return (

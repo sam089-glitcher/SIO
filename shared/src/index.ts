@@ -1,4 +1,6 @@
 export * from './types';
+export * from './agentReach';
+export * from './universalSearch';
 export * from './schemas';
 export * from './crypto';
 export * from './connectors/registry';

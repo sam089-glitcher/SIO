@@ -119,3 +119,124 @@ def test_safety_sensitive_comment_suppresses_lead_and_escalates_post():
     assert result["humanReviewRecommended"] is True
     assert result["commentLeadSignals"][0]["leadIntent"] == "NONE"
     assert result["commentLeadSignals"][0]["leadScore"] == 0
+
+
+def test_high_sensitivity_service_request_is_review_only():
+    resp = client.post("/analyze", json={
+        "items": [{"contentId": "health-service-request", "platform": "INSTAGRAM", "text": "Public information post.", "hashtags": [], "comments": [],
+                   "commentItems": [{"commentId": "comment-therapy", "externalId": "public-therapy", "text": "Can you recommend a therapist? How much does it cost?"}]}],
+        "providerConfig": {"provider": "local_nlp", "model": "sio-hybrid-nlp-v1"},
+    })
+    assert resp.status_code == 200
+    result = resp.json()["results"][0]
+    assert result["safetyLevel"] == "HIGH"
+    assert result["humanReviewRecommended"] is True
+    assert result["commentLeadSignals"][0]["leadIntent"] == "NONE"
+    assert result["commentLeadSignals"][0]["leadScore"] == 0
+
+
+def test_sensitive_task_niche_is_aggregate_and_review_only():
+    resp = client.post("/analyze", json={
+        "items": [{"contentId": "sensitive-niche", "platform": "INSTAGRAM", "niche": "mental health sufferers", "text": "Public information post.", "hashtags": [], "comments": [],
+                   "commentItems": [{"commentId": "comment-price", "externalId": "public-price", "text": "Price?"}]}],
+        "providerConfig": {"provider": "local_nlp", "model": "sio-hybrid-nlp-v1"},
+    })
+    assert resp.status_code == 200
+    result = resp.json()["results"][0]
+    assert result["safetyLevel"] == "HIGH"
+    assert result["commentLeadSignals"][0]["leadIntent"] == "NONE"
+    assert result["commentLeadSignals"][0]["leadScore"] == 0
+
+
+def test_public_price_details_and_service_requests_are_classified():
+    requests = [
+        "How much does this cost?",
+        "Can you DM me the details and link?",
+        "Where can I get this service?",
+        "Can anyone recommend a consultant?",
+        "I need help booking a consultation.",
+        "LINK",
+        "Link please",
+        "Price?",
+        "Cost?",
+        "Fees",
+        "Details",
+        "DM",
+        "Interested",
+        "Want this",
+        "How much?",
+    ]
+    resp = client.post("/analyze", json={
+        "items": [{"contentId": "request-types", "platform": "INSTAGRAM", "text": "Public information for everyone.", "hashtags": [], "comments": [],
+                   "commentItems": [{"commentId": f"c-{i}", "externalId": f"e-{i}", "text": text} for i, text in enumerate(requests)]}],
+        "providerConfig": {"provider": "local_nlp", "model": "sio-hybrid-nlp-v1"},
+    })
+    assert resp.status_code == 200
+    signals = resp.json()["results"][0]["commentLeadSignals"]
+    assert all(signal["leadIntent"] != "NONE" for signal in signals)
+
+
+def test_contextual_cta_and_generic_praise_are_distinguished():
+    resp = client.post("/analyze", json={
+        "items": [{"contentId": "contextual-replies", "platform": "INSTAGRAM", "text": "Comment EAT below for the recipe.", "hashtags": [], "comments": [],
+                   "commentItems": [{"commentId": f"cta-{i}", "externalId": f"cta-{i}", "text": text} for i, text in enumerate(["EAT", "nice", "super", "awesome", "🔥"])]}],
+        "providerConfig": {"provider": "local_nlp", "model": "sio-hybrid-nlp-v1"},
+    })
+    assert resp.status_code == 200
+    signals = resp.json()["results"][0]["commentLeadSignals"]
+    assert signals[0]["leadIntent"] == "INFORMATION_INQUIRY"
+    assert all(signal["leadIntent"] == "NONE" for signal in signals[1:])
+
+
+def test_analyze_search_synthesizes_grounded_insights_and_trend_honesty():
+    resp = client.post(
+        "/analyze-search",
+        json={
+            "query": "#unemployment",
+            "mode": "TREND",
+            "items": [
+                {
+                    "contentId": "s-1",
+                    "platform": "REDDIT",
+                    "sourceType": "post",
+                    "title": "Layoffs and hiring slowdown in tech",
+                    "text": "I was laid off last month and struggling with unemployment benefits delays. Why is the process so broken?",
+                    "hashtags": ["#unemployment"],
+                    "publishedAt": "2026-10-10T10:00:00Z",
+                },
+                {
+                    "contentId": "s-2",
+                    "platform": "LINKEDIN",
+                    "sourceType": "post",
+                    "title": "Hiring outlook for Q4",
+                    "text": "Despite layoffs, clean energy and AI automation roles show opportunity and growth.",
+                    "hashtags": ["#hiring"],
+                    "publishedAt": "2026-10-11T10:00:00Z",
+                },
+                {
+                    "contentId": "s-3",
+                    "platform": "REDDIT",
+                    "sourceType": "post",
+                    "title": "Layoffs and hiring slowdown in tech",
+                    "text": "I was laid off last month and struggling with unemployment benefits delays. Why is the process so broken?",
+                    "hashtags": ["#unemployment"],
+                    "publishedAt": "2026-10-11T12:00:00Z",
+                },
+            ],
+            "historicalSnapshots": [],
+            "providerConfig": {"provider": "local_nlp", "model": "sio-hybrid-nlp-v1"},
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["results"]) == 3
+    assert len(body["duplicatePairs"]) == 1
+    report = body["insightsReport"]
+    assert report["totalPosts"] == 3
+    assert report["sentimentDistribution"]["NEGATIVE"] >= 1
+    assert report["sentimentDistribution"]["POSITIVE"] >= 1
+    assert len(report["platformDistribution"]) == 2
+    assert len(report["frequentlyAskedQuestions"]) >= 1
+    assert report["trendSummary"]["hasHistoricalBaseline"] is False
+    assert "not the number of distinct individuals" in report["methodologyNote"].lower()
+

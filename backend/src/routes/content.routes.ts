@@ -132,7 +132,10 @@ contentRouter.get(
       where: { id: String(req.params.id), organisationId: req.auth!.organisationId, deletedAt: null },
       include: {
         metadata: true,
-        comments: { orderBy: { publishedAt: 'asc' } },
+        comments: {
+          orderBy: { publishedAt: 'asc' },
+          include: { leadSignal: { select: { id: true, leadIntent: true, leadScore: true, status: true } } },
+        },
         task: { select: { id: true, name: true, niche: true } },
         aiAnalysis: { include: { primaryTopic: true } },
         reviewQueue: {

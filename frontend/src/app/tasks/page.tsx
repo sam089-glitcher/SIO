@@ -34,6 +34,16 @@ interface ProcessingJob {
   resultSummary?: Record<string, unknown> | null;
 }
 
+interface TaskCapabilityAssessment {
+  platform: 'INSTAGRAM' | 'REDDIT' | 'LINKEDIN' | 'X';
+  executable: boolean;
+  capabilityStatus: string;
+  commentsSupported: boolean;
+  resolvedMode: string;
+  warnings: string[];
+  blockingReason?: string;
+}
+
 interface MonitoringTask {
   id: string;
   name: string;
@@ -44,12 +54,36 @@ interface MonitoringTask {
   isActive: boolean;
   lastRunAt: string | null;
   nextRunAt: string | null;
+  lastRunCapabilityStatus?: string | null;
+  lastRunDiagnostics?: Record<string, unknown> | null;
+  searchConfig?: Record<string, unknown> | null;
   keywords: TaskKeyword[];
   _count: { discoveredContents: number; processingJobs: number };
   processingJobs: ProcessingJob[];
+  capabilityAssessments?: TaskCapabilityAssessment[];
+  warnings?: string[];
 }
 
 const ALL_PLATFORMS = ['REDDIT', 'INSTAGRAM', 'LINKEDIN', 'X'] as const;
+
+const PLATFORM_MODE_HINTS: Record<string, { badge: string; hint: string }> = {
+  REDDIT: {
+    badge: 'Posts + Partial Comments',
+    hint: 'Supports keyword search, subreddit feeds, and reading posts with top comments.',
+  },
+  X: {
+    badge: 'Experimental · Tweets & Replies',
+    hint: 'Experimental; requires x.com login in Agent Reach browser. Supports tweet search, @user tweets, and partial thread replies.',
+  },
+  INSTAGRAM: {
+    badge: 'Experimental · User Posts Only',
+    hint: 'Agent Reach does NOT support Instagram keyword/hashtag post search or comments. Add specific @usernames below (or keywords to search matching user handles).',
+  },
+  LINKEDIN: {
+    badge: 'Jobs Search / Job Read Only',
+    hint: 'Agent Reach supports LinkedIn job listings (`jobs`) and `/jobs/view/<id>` pages ONLY. Social feed posts and comments are unsupported.',
+  },
+};
 
 export default function TasksPage() {
   const { toast } = useToast();
@@ -66,6 +100,11 @@ export default function TasksPage() {
   const [keywordsText, setKeywordsText] = useState('');
   const [hashtagsText, setHashtagsText] = useState('');
   const [subredditsText, setSubredditsText] = useState('');
+  const [instagramUsernamesText, setInstagramUsernamesText] = useState('');
+  const [xUsernamesText, setXUsernamesText] = useState('');
+  const [linkedinLocation, setLinkedinLocation] = useState('');
+  const [linkedinJobUrlsText, setLinkedinJobUrlsText] = useState('');
+  const [fetchComments, setFetchComments] = useState(true);
   const [platforms, setPlatforms] = useState<string[]>(['REDDIT']);
   const [frequencyMinutes, setFrequencyMinutes] = useState(60);
   const [retentionDays, setRetentionDays] = useState(90);
@@ -238,6 +277,11 @@ export default function TasksPage() {
     setKeywordsText('');
     setHashtagsText('');
     setSubredditsText('');
+    setInstagramUsernamesText('');
+    setXUsernamesText('');
+    setLinkedinLocation('');
+    setLinkedinJobUrlsText('');
+    setFetchComments(true);
     setPlatforms(['REDDIT']);
     setFrequencyMinutes(60);
     setRetentionDays(90);
@@ -261,6 +305,17 @@ export default function TasksPage() {
         .map((k) => k.term)
         .join(', ')
     );
+    const sc = (t.searchConfig || {}) as Record<string, unknown>;
+    setSubredditsText(Array.isArray(sc.subreddits) ? sc.subreddits.join(', ') : '');
+    setInstagramUsernamesText(
+      Array.isArray(sc.instagramUsernames) ? sc.instagramUsernames.join(', ') : ''
+    );
+    setXUsernamesText(Array.isArray(sc.xUsernames) ? sc.xUsernames.join(', ') : '');
+    setLinkedinLocation(typeof sc.linkedinLocation === 'string' ? sc.linkedinLocation : '');
+    setLinkedinJobUrlsText(
+      Array.isArray(sc.linkedinJobUrls) ? sc.linkedinJobUrls.join(', ') : ''
+    );
+    setFetchComments(sc.fetchComments !== false);
     setPlatforms(t.platforms);
     setFrequencyMinutes(t.frequencyMinutes);
     setRetentionDays(t.retentionDays);
@@ -282,6 +337,25 @@ export default function TasksPage() {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const instagramUsernames = instagramUsernamesText
+      .split(',')
+      .map((s) => s.trim().replace(/^@/, ''))
+      .filter(Boolean);
+    const xUsernames = xUsernamesText
+      .split(',')
+      .map((s) => s.trim().replace(/^@/, ''))
+      .filter(Boolean);
+    const linkedinJobUrls = linkedinJobUrlsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const searchConfig: Record<string, unknown> = { fetchComments };
+    if (subreddits.length > 0) searchConfig.subreddits = subreddits;
+    if (instagramUsernames.length > 0) searchConfig.instagramUsernames = instagramUsernames;
+    if (xUsernames.length > 0) searchConfig.xUsernames = xUsernames;
+    if (linkedinLocation.trim()) searchConfig.linkedinLocation = linkedinLocation.trim();
+    if (linkedinJobUrls.length > 0) searchConfig.linkedinJobUrls = linkedinJobUrls;
 
     try {
       const payload = {
@@ -292,7 +366,7 @@ export default function TasksPage() {
         platforms,
         frequencyMinutes: Number(frequencyMinutes),
         retentionDays: Number(retentionDays),
-        searchConfig: subreddits.length > 0 ? { subreddits } : undefined,
+        searchConfig,
       };
       if (editingId) {
         await apiFetch(`/api/tasks/${editingId}`, {
@@ -301,11 +375,16 @@ export default function TasksPage() {
         });
         toast('Monitoring task updated.', 'success');
       } else {
-        await apiFetch('/api/tasks', {
+        const res = await apiFetch<{ warnings?: string[] }>('/api/tasks', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        toast('Monitoring task created and queued.', 'success');
+        toast(
+          res.warnings && res.warnings.length > 0
+            ? `Task created with capability notice: ${res.warnings[0]}`
+            : 'Monitoring task created and queued.',
+          res.warnings && res.warnings.length > 0 ? 'info' : 'success'
+        );
       }
       setShowModal(false);
       await loadTasks();
@@ -395,6 +474,19 @@ export default function TasksPage() {
                     <Badge tone={t.isActive ? 'success' : 'default'}>
                       {t.isActive ? 'Active' : 'Paused'}
                     </Badge>
+                    {t.lastRunCapabilityStatus && (
+                      <Badge
+                        tone={
+                          t.lastRunCapabilityStatus === 'COMPLETE'
+                            ? 'success'
+                            : t.lastRunCapabilityStatus === 'PARTIAL'
+                              ? 'warning'
+                              : 'danger'
+                        }
+                      >
+                        Last Run: {t.lastRunCapabilityStatus}
+                      </Badge>
+                    )}
                     {t.platforms.map((p) => (
                       <Badge key={p} tone="info">
                         {p}
@@ -405,6 +497,11 @@ export default function TasksPage() {
                     Niche: {t.niche} · Every {t.frequencyMinutes} min · Retention {t.retentionDays}{' '}
                     days
                   </p>
+                  {t.warnings && t.warnings.length > 0 && (
+                    <div className="mt-2 rounded-xl border border-[#735531]/60 bg-[#4f3a23]/30 px-3 py-1.5 text-[11px] text-[#f5e59c]">
+                      {t.warnings[0]}
+                    </div>
+                  )}
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {t.keywords.map((kw) => (
                       <span
@@ -576,17 +673,7 @@ export default function TasksPage() {
                 )}
               </div>
               <div>
-                <label className="mb-1 block text-xs text-[#f2d7da]">
-                  Subreddit Scope (optional, e.g. Health)
-                </label>
-                <Input
-                  placeholder="Health"
-                  value={subredditsText}
-                  onChange={(e) => setSubredditsText(e.target.value)}
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs text-[#f2d7da]">Platforms</label>
+                <label className="mb-1.5 block text-xs text-[#f2d7da]">Platforms &amp; Real Agent Reach Scope</label>
                 <div className="flex flex-wrap gap-2">
                   {ALL_PLATFORMS.map((plat) => {
                     const checked = platforms.includes(plat);
@@ -605,12 +692,97 @@ export default function TasksPage() {
                             : 'border-white/10 bg-[#1e0b0e] text-muted hover:text-white'
                         }`}
                       >
-                        {plat}
+                        {plat} · {PLATFORM_MODE_HINTS[plat].badge}
                       </button>
                     );
                   })}
                 </div>
+                {platforms.length > 0 && (
+                  <div className="mt-2.5 space-y-1 rounded-2xl border border-white/[0.07] bg-[#1e0b0e] p-3 text-[11px] text-[#f2d7da]">
+                    {platforms.map((plat) => (
+                      <div key={plat}>
+                        <b className="text-cream">{plat}:</b> {PLATFORM_MODE_HINTS[plat]?.hint}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
+
+              {platforms.includes('REDDIT') && (
+                <div>
+                  <label className="mb-1 block text-xs text-[#f2d7da]">
+                    Subreddit Scope (optional, comma-separated, e.g. Health, AskDocs)
+                  </label>
+                  <Input
+                    placeholder="Health"
+                    value={subredditsText}
+                    onChange={(e) => setSubredditsText(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {platforms.includes('INSTAGRAM') && (
+                <div>
+                  <label className="mb-1 block text-xs text-[#f2d7da]">
+                    Instagram Target Usernames (comma-separated @handles; required for post feed)
+                  </label>
+                  <Input
+                    placeholder="who, cdcgov"
+                    value={instagramUsernamesText}
+                    onChange={(e) => setInstagramUsernamesText(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {platforms.includes('X') && (
+                <div>
+                  <label className="mb-1 block text-xs text-[#f2d7da]">
+                    X / Twitter Target Handles (optional, comma-separated)
+                  </label>
+                  <Input
+                    placeholder="WHO, NIH"
+                    value={xUsernamesText}
+                    onChange={(e) => setXUsernamesText(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {platforms.includes('LINKEDIN') && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-[#f2d7da]">
+                      LinkedIn Job Location (optional)
+                    </label>
+                    <Input
+                      placeholder="India, Remote"
+                      value={linkedinLocation}
+                      onChange={(e) => setLinkedinLocation(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#f2d7da]">
+                      Specific LinkedIn Job URLs (/jobs/view/id)
+                    </label>
+                    <Input
+                      placeholder="https://www.linkedin.com/jobs/view/..."
+                      value={linkedinJobUrlsText}
+                      onChange={(e) => setLinkedinJobUrlsText(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(platforms.includes('REDDIT') || platforms.includes('X')) && (
+                <label className="flex items-center gap-2 text-xs text-[#f2d7da]">
+                  <input
+                    type="checkbox"
+                    checked={fetchComments}
+                    onChange={(e) => setFetchComments(e.target.checked)}
+                    className="rounded border-white/20 bg-[#1e0b0e] accent-accent"
+                  />
+                  Fetch top comments / replies on discovered Reddit &amp; X items
+                </label>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs text-[#f2d7da]">

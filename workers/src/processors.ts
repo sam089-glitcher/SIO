@@ -1,18 +1,20 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import {
   AIAnalyzeResponseItem,
-  BrowserSessionManager,
   QUEUE_NAMES,
-  SessionAuthRequiredError,
   SocialPlatform,
   decryptSecret,
-  getBrowserConnector,
   persistAIAnalysisRecords,
   persistIngestedPosts,
   safeErrorForDatabase,
 } from '@sio/shared';
 import { Queue, UnrecoverableError } from 'bullmq';
 import pino from 'pino';
+import {
+  AgentReachIntegrationError,
+  defaultAgentReachCollector,
+  defaultAgentReachHealthService,
+} from './integrations/agent-reach';
 
 const logger = pino({ name: 'sio-worker-processors' });
 
@@ -36,14 +38,10 @@ export async function processIngestionJob(
   prisma: PrismaClient,
   aiQueue: Queue,
   data: IngestionJobData,
-  config: { encryptionKey: string; profileRoot?: string },
+  _config: { encryptionKey: string; profileRoot?: string },
   attemptsMade: number
 ) {
   const { processingJobId, organisationId, taskId } = data;
-  const sessionManager = new BrowserSessionManager({
-    encryptionKey: config.encryptionKey,
-    profileRoot: config.profileRoot,
-  });
 
   await prisma.processingJob.updateMany({
     where: { id: processingJobId },
@@ -74,51 +72,100 @@ export async function processIngestionJob(
 
   const keywords = task.keywords.filter((k) => k.kind === 'keyword').map((k) => k.term);
   const hashtags = task.keywords.filter((k) => k.kind === 'hashtag').map((k) => k.term);
-  const searchConfig = (task.searchConfig || {}) as { subreddits?: string[]; limit?: number };
+  const searchConfig = (task.searchConfig || {}) as { limit?: number; [key: string]: unknown };
 
   const allCreatedIds: string[] = [];
   const allAnalysisIds: string[] = [];
   let totalDuplicates = 0;
   let totalSkipped = 0;
-  const platformErrors: Array<{ platform: string; error: string; authRequired?: boolean }> = [];
+  const platformErrors: Array<{
+    platform: string;
+    error: string;
+    errorCode?: string;
+    hint?: string;
+    authRequired?: boolean;
+  }> = [];
+  const platformOutcomes: Array<Record<string, unknown>> = [];
   const platformWarnings: string[] = [];
   let successfulPlatforms = 0;
 
-  for (const platform of task.platforms) {
-    const connector = getBrowserConnector(platform as SocialPlatform);
-
+  for (const platform of task.platforms as SocialPlatform[]) {
     try {
-      const knownPosts = platform === 'INSTAGRAM'
-        ? await prisma.discoveredContent.findMany({
-            where: { organisationId, taskId: task.id, platform: 'INSTAGRAM', deletedAt: null },
-            select: { externalId: true, postUrl: true }, orderBy: { createdAt: 'desc' }, take: 5,
-          })
-        : undefined;
-      const fetchResult = await sessionManager.collectWithSession(
-        prisma,
-        connector,
-        organisationId,
-        {
-          keywords,
-          hashtags,
-          niche: task.niche,
-          subreddits: searchConfig.subreddits,
-          since: task.dateFrom || undefined,
-          until: task.dateTo || undefined,
-          limit: searchConfig.limit || 15,
-          knownPosts,
-        }
-      );
+      const knownPosts =
+        platform === 'INSTAGRAM' || platform === 'REDDIT'
+          ? await prisma.discoveredContent.findMany({
+              where: { organisationId, taskId: task.id, platform, deletedAt: null },
+              select: { externalId: true, postUrl: true },
+              orderBy: { createdAt: 'desc' },
+              take: 5,
+            })
+          : undefined;
 
-      if (fetchResult.warnings.length > 0) {
-        platformWarnings.push(...fetchResult.warnings);
+      const collected = await defaultAgentReachCollector.collectForTask({
+        platform,
+        keywords,
+        hashtags,
+        niche: task.niche,
+        searchConfig,
+        limit: typeof searchConfig.limit === 'number' ? searchConfig.limit : 10,
+        knownPosts,
+      });
+
+      if (collected.warnings.length > 0) {
+        platformWarnings.push(...collected.warnings);
       }
 
       const persisted = await persistIngestedPosts(prisma, {
         organisationId,
         taskId: task.id,
         retentionDays: task.retentionDays,
-        posts: fetchResult.posts,
+        posts: collected.posts,
+      });
+
+      const commentsCollected = collected.posts.reduce((sum, p) => sum + p.comments.length, 0);
+
+      await prisma.platformConnection.upsert({
+        where: { organisationId_platform: { organisationId, platform } },
+        update: {
+          accessMode: 'agent_reach',
+          status: 'CONNECTED',
+          loginStatus: 'LOGGED_IN',
+          sessionStatus: 'ACTIVE',
+          collectionVerified: true,
+          collectionStatus: collected.collectionStatus,
+          capabilityStatus: collected.capabilityStatus,
+          lastSyncedAt: new Date(),
+          lastDiagnosticAt: new Date(),
+          lastError: null,
+          permissions: collected.resolvedActions,
+          metadata: {
+            source: 'agent_reach',
+            channel: collected.channel,
+            resolvedActions: collected.resolvedActions,
+            commentsStatus: collected.commentsStatus,
+            lastErrorCode: null,
+          } as Prisma.InputJsonValue,
+        },
+        create: {
+          organisationId,
+          platform,
+          accessMode: 'agent_reach',
+          status: 'CONNECTED',
+          loginStatus: 'LOGGED_IN',
+          sessionStatus: 'ACTIVE',
+          collectionVerified: true,
+          collectionStatus: collected.collectionStatus,
+          capabilityStatus: collected.capabilityStatus,
+          lastSyncedAt: new Date(),
+          lastDiagnosticAt: new Date(),
+          permissions: collected.resolvedActions,
+          metadata: {
+            source: 'agent_reach',
+            channel: collected.channel,
+            resolvedActions: collected.resolvedActions,
+            commentsStatus: collected.commentsStatus,
+          } as Prisma.InputJsonValue,
+        },
       });
 
       allCreatedIds.push(...persisted.createdIds);
@@ -126,31 +173,98 @@ export async function processIngestionJob(
       totalDuplicates += persisted.duplicateCount;
       totalSkipped += persisted.skippedCount;
       successfulPlatforms += 1;
-    } catch (err) {
-      const rawError = err instanceof Error ? err.message : String(err);
-      const errMsg = safeErrorForDatabase(err);
-      const authRequired = err instanceof SessionAuthRequiredError;
-      platformErrors.push({ platform, error: errMsg, authRequired });
-      logger.warn({ platform, taskId, errMsg: rawError, authRequired }, 'Browser session collection failed');
 
-      if (!authRequired) {
-        try {
-          await prisma.platformConnection.updateMany({
-            where: { organisationId, platform },
-            data: {
-              status: 'ERROR',
-              lastError: errMsg,
-            },
-          });
-        } catch (recordError) {
-          logger.error(
-            { platform, taskId, error: safeErrorForDatabase(recordError) },
-            'Could not record browser collection error; continuing ingestion error handling'
-          );
-        }
+      platformOutcomes.push({
+        platform,
+        channel: collected.channel,
+        status: collected.commentsStatus === 'UNSUPPORTED' || collected.commentsStatus === 'PARTIAL' ? 'PARTIAL' : 'SUCCESS',
+        postsCollected: collected.posts.length,
+        createdCount: persisted.createdIds.length,
+        commentsCollected,
+        commentsStatus: collected.commentsStatus,
+        capabilityStatus: collected.capabilityStatus,
+        resolvedActions: collected.resolvedActions,
+        discoveredHandles: collected.discoveredHandles,
+        warnings: collected.warnings,
+      });
+    } catch (err) {
+      const arErr = err instanceof AgentReachIntegrationError ? err : null;
+      const rawError = err instanceof Error ? err.message : String(err);
+      const formattedMessage = arErr?.hint ? `${rawError} — ${arErr.hint}` : rawError;
+      const errMsg = safeErrorForDatabase(formattedMessage);
+      const authRequired = Boolean(arErr?.authRequired);
+      const errorCode = arErr?.code || 'UPSTREAM_BROKEN';
+
+      platformErrors.push({
+        platform,
+        error: errMsg,
+        errorCode,
+        hint: arErr?.hint || undefined,
+        authRequired,
+      });
+
+      platformOutcomes.push({
+        platform,
+        channel: arErr?.channel || platform.toLowerCase(),
+        status: errorCode === 'UNSUPPORTED_OPERATION' ? 'UNSUPPORTED' : 'FAILED',
+        postsCollected: 0,
+        commentsCollected: 0,
+        errorCode,
+        errorMessage: errMsg,
+        hint: arErr?.hint || undefined,
+      });
+
+      logger.warn(
+        { platform, taskId, errorCode, errMsg: rawError, authRequired },
+        'Agent Reach ingestion failed'
+      );
+
+      try {
+        await prisma.platformConnection.updateMany({
+          where: { organisationId, platform },
+          data: {
+            accessMode: 'agent_reach',
+            status:
+              errorCode === 'NEED_SETUP' || errorCode === 'CLI_NOT_FOUND'
+                ? 'DISCONNECTED'
+                : 'ERROR',
+            loginStatus: arErr?.loginStatus || 'DISCONNECTED',
+            sessionStatus: arErr?.sessionStatus || 'ERROR',
+            collectionVerified: false,
+            collectionStatus: arErr?.collectionStatus || 'RESTRICTED_BY_PLATFORM',
+            capabilityStatus: arErr?.capabilityStatus || 'UPSTREAM_ERROR',
+            lastDiagnosticAt: new Date(),
+            lastError: errMsg,
+            metadata: {
+              source: 'agent_reach',
+              lastErrorCode: errorCode,
+              rawErrorCode: arErr?.rawCode || null,
+              hint: arErr?.hint || null,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      } catch (recordError) {
+        logger.error(
+          { platform, taskId, error: safeErrorForDatabase(recordError) },
+          'Could not persist Agent Reach platform diagnostic error; continuing'
+        );
       }
     }
   }
+
+  const allUnsupported =
+    platformErrors.length > 0 &&
+    successfulPlatforms === 0 &&
+    platformErrors.every((e) => e.errorCode === 'UNSUPPORTED_OPERATION');
+  const lastRunCapabilityStatus = allUnsupported
+    ? 'UNSUPPORTED'
+    : successfulPlatforms === 0 && platformErrors.length > 0
+      ? 'BLOCKED'
+      : platformErrors.length > 0 ||
+          platformOutcomes.some((o) => o.status === 'PARTIAL') ||
+          platformWarnings.length > 0
+        ? 'PARTIAL'
+        : 'COMPLETE';
 
   await prisma.monitoringTask.update({
     where: { id: task.id },
@@ -159,14 +273,29 @@ export async function processIngestionJob(
       nextRunAt: task.isActive
         ? new Date(Date.now() + task.frequencyMinutes * 60 * 1000)
         : null,
+      lastRunCapabilityStatus,
+      lastRunDiagnostics: {
+        source: 'agent_reach',
+        collectedAt: new Date().toISOString(),
+        platformOutcomes,
+        platformErrors,
+        platformWarnings,
+      } as Prisma.InputJsonValue,
     },
   });
 
   if (successfulPlatforms === 0 && platformErrors.length > 0) {
     const combined = safeErrorForDatabase(
-      platformErrors.map((e) => `${e.platform}: ${e.error}`).join(' | ')
+      platformErrors.map((e) => `${e.platform} [${e.errorCode || 'ERROR'}]: ${e.error}`).join(' | ')
     );
-    const allAuthBlocked = platformErrors.every((e) => e.authRequired);
+    const nonRetryable = platformErrors.every(
+      (e) =>
+        e.authRequired ||
+        e.errorCode === 'UNSUPPORTED_OPERATION' ||
+        e.errorCode === 'NEED_SETUP' ||
+        e.errorCode === 'CLI_NOT_FOUND' ||
+        e.errorCode === 'BAD_INPUT'
+    );
 
     await prisma.processingJob.updateMany({
       where: { id: processingJobId },
@@ -174,12 +303,17 @@ export async function processIngestionJob(
         status: 'FAILED',
         completedAt: new Date(),
         errorMessage: combined,
-        resultSummary: { platformErrors, createdCount: 0 } as Prisma.InputJsonValue,
+        resultSummary: {
+          source: 'agent_reach',
+          platformErrors,
+          platformWarnings,
+          platformOutcomes,
+          createdCount: 0,
+        } as Prisma.InputJsonValue,
       },
     });
 
-    // Do not spam retries when manual re-authentication or CAPTCHA completion is required
-    if (allAuthBlocked) {
+    if (nonRetryable) {
       throw new UnrecoverableError(combined);
     }
     throw new Error(combined);
@@ -196,11 +330,15 @@ export async function processIngestionJob(
         payload: { contentIds: allAnalysisIds },
       },
     });
-    const queued = await aiQueue.add(QUEUE_NAMES.AI_ANALYSIS, {
-      processingJobId: aiDbJob.id,
-      organisationId,
-      contentIds: allAnalysisIds,
-    } satisfies AIJobData);
+    const queued = await aiQueue.add(
+      QUEUE_NAMES.AI_ANALYSIS,
+      {
+        processingJobId: aiDbJob.id,
+        organisationId,
+        contentIds: allAnalysisIds,
+      } satisfies AIJobData,
+      { jobId: `ai-${aiDbJob.id}` }
+    );
     aiJobId = aiDbJob.id;
     await prisma.processingJob.update({
       where: { id: aiDbJob.id },
@@ -214,13 +352,15 @@ export async function processIngestionJob(
       status: 'COMPLETED',
       completedAt: new Date(),
       resultSummary: {
+        source: 'agent_reach',
         createdCount: allCreatedIds.length,
-          analysisQueuedCount: allAnalysisIds.length,
+        analysisQueuedCount: allAnalysisIds.length,
         duplicateCount: totalDuplicates,
         skippedCount: totalSkipped,
         successfulPlatforms,
         platformErrors,
         platformWarnings,
+        platformOutcomes,
         queuedAiJobId: aiJobId,
       } as Prisma.InputJsonValue,
     },
@@ -230,45 +370,52 @@ export async function processIngestionJob(
     createdCount: allCreatedIds.length,
     duplicateCount: totalDuplicates,
     platformErrors,
+    platformOutcomes,
   };
 }
 
 export async function processSessionHealthJob(
   prisma: PrismaClient,
-  config: { encryptionKey: string; profileRoot?: string },
+  _config: { encryptionKey: string; profileRoot?: string },
   organisationId?: string
 ) {
-  const sessionManager = new BrowserSessionManager({
-    encryptionKey: config.encryptionKey,
-    profileRoot: config.profileRoot,
-  });
+  const organisations = organisationId
+    ? [{ id: organisationId }]
+    : await prisma.organisation.findMany({
+        where: { deletedAt: null },
+        select: { id: true },
+      });
 
-  const activeConnections = await prisma.platformConnection.findMany({
-    where: {
-      deletedAt: null,
-      encryptedSessionState: { not: null },
-      ...(organisationId ? { organisationId } : {}),
-    },
-  });
-
-  let checked = 0;
-  let expiredOrBlocked = 0;
-
-  for (const conn of activeConnections) {
-    const connector = getBrowserConnector(conn.platform);
-    const inspection = await sessionManager.verifySessionHealth(
-      prisma,
-      connector,
-      conn.organisationId,
-      false
-    );
-    checked += 1;
-    if (inspection.sessionStatus !== 'ACTIVE' || inspection.loginStatus !== 'LOGGED_IN') {
-      expiredOrBlocked += 1;
-    }
+  if (organisations.length === 0) {
+    return { checked: 0, expiredOrBlocked: 0, organisationsChecked: 0 };
   }
 
-  return { checked, expiredOrBlocked };
+  let totalChecked = 0;
+  let totalAuthOrBlocked = 0;
+  let lastSummary = null;
+
+  for (const org of organisations) {
+    const summary = await defaultAgentReachHealthService.syncOrganisationConnections(
+      prisma,
+      org.id,
+      { runLiveCheck: false }
+    );
+    lastSummary = summary;
+    totalChecked += summary.channels.length;
+    totalAuthOrBlocked += summary.channels.filter(
+      (c) =>
+        c.capabilityStatus === 'AUTHENTICATION_REQUIRED' ||
+        c.capabilityStatus === 'UPSTREAM_ERROR'
+    ).length;
+  }
+
+  return {
+    checked: totalChecked,
+    expiredOrBlocked: totalAuthOrBlocked,
+    organisationsChecked: organisations.length,
+    agentReachInstalled: lastSummary?.installed ?? false,
+    agentReachVersion: lastSummary?.version ?? null,
+  };
 }
 
 export async function processAIAnalysisJob(

@@ -1,4 +1,4 @@
-import { decryptSecret } from '@sio/shared';
+import { decryptSecret, UniversalSearchInsightReport } from '@sio/shared';
 import { env } from '../config/env';
 
 export interface AIAnalyzeRequestItem {
@@ -101,4 +101,67 @@ export async function checkAIServiceHealth(): Promise<{
   } catch {
     return { healthy: false };
   }
+}
+
+export interface SearchAnalyzeItemPayload {
+  contentId: string;
+  platform: string;
+  sourceType: string;
+  title?: string | null;
+  text: string;
+  hashtags: string[];
+  publishedAt?: string | null;
+}
+
+export async function callAIServiceAnalyzeSearch(params: {
+  query: string;
+  mode: string;
+  items: SearchAnalyzeItemPayload[];
+  historicalSnapshots: Array<{ createdAt: string; totalResults: number }>;
+  orgConfig?: OrgAIConfig | null;
+}): Promise<{
+  results: AIAnalyzeResponseItem[];
+  duplicatePairs: Array<{ contentId: string; duplicateOfId: string; similarity: number }>;
+  insightsReport: UniversalSearchInsightReport;
+}> {
+  let apiKey: string | undefined;
+  if (params.orgConfig?.encryptedAiApiKey) {
+    try {
+      apiKey = decryptSecret(params.orgConfig.encryptedAiApiKey, env.encryptionKey);
+    } catch {
+      apiKey = undefined;
+    }
+  }
+
+  const res = await fetch(`${env.aiServiceUrl}/analyze-search`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-AI-Service-Key': env.aiServiceApiKey,
+    },
+    body: JSON.stringify({
+      query: params.query,
+      mode: params.mode,
+      items: params.items,
+      historicalSnapshots: params.historicalSnapshots,
+      providerConfig: {
+        provider: params.orgConfig?.aiProvider || 'local_nlp',
+        model: params.orgConfig?.aiModel || 'sio-hybrid-nlp-v1',
+        endpoint: params.orgConfig?.aiEndpoint || undefined,
+        apiKey,
+      },
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`AI search analysis returned HTTP ${res.status}: ${body.slice(0, 240)}`);
+  }
+
+  return (await res.json()) as {
+    results: AIAnalyzeResponseItem[];
+    duplicatePairs: Array<{ contentId: string; duplicateOfId: string; similarity: number }>;
+    insightsReport: UniversalSearchInsightReport;
+  };
 }

@@ -51,10 +51,12 @@ export default function LeadsPage() {
   return <AppShell title="Comment Leads">
     <div className="mb-6">
       <h1 className="font-display text-3xl font-bold tracking-tight text-white">Comment Leads</h1>
-      <p className="mt-1 text-xs text-muted">High-intent inquiries detected from public post comments.</p>
+      <p className="mt-1 text-xs text-muted">
+        High-intent inquiries detected from collected comments (available where Agent Reach supports comment/reply extraction, such as Reddit &amp; X).
+      </p>
     </div>
     {loading ? <LoadingPanel /> : error ? <ErrorBanner message={error} onRetry={load} /> : leads.length === 0 ?
-      <EmptyState title="No comment leads yet" description="Clear service or information requests detected in comments will appear here for review." /> :
+      <EmptyState title="No comment leads yet" description="Inquiries detected from collected Reddit or X comments will appear here once AI analysis processes them. Instagram and LinkedIn comments are unsupported by Agent Reach." /> :
       <div className="space-y-4">{leads.map((lead) => {
         const author = lead.comment.metadata?.author || lead.comment.metadata?.username;
         return <Card key={lead.id}>

@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { Router } from 'express';
-import { LoginSchema, RegisterSchema } from '@sio/shared';
+import { AGENT_REACH_CAPABILITY_MATRIX, LoginSchema, RegisterSchema } from '@sio/shared';
 import { prisma } from '../db/prisma';
 import { authenticate, signAuthToken } from '../middleware/auth';
 import { AppError, asyncHandler } from '../middleware/errorHandler';
@@ -64,25 +64,27 @@ authRouter.post(
         },
       });
 
-      // Pre-create browser-session PlatformConnection records in DISCONNECTED state
+      // Pre-create Agent Reach PlatformConnection records in DISCONNECTED state
       await tx.platformConnection.createMany({
         data: (
           [
-            ['INSTAGRAM', 'https://www.instagram.com/'],
-            ['REDDIT', 'https://www.reddit.com'],
-            ['LINKEDIN', 'https://www.linkedin.com/feed/'],
-            ['X', 'https://x.com/home'],
+            ['INSTAGRAM', AGENT_REACH_CAPABILITY_MATRIX.INSTAGRAM],
+            ['REDDIT', AGENT_REACH_CAPABILITY_MATRIX.REDDIT],
+            ['LINKEDIN', AGENT_REACH_CAPABILITY_MATRIX.LINKEDIN],
+            ['X', AGENT_REACH_CAPABILITY_MATRIX.X],
           ] as const
-        ).map(([platform, officialWebsiteUrl]) => ({
+        ).map(([platform, spec]) => ({
           organisationId: organisation.id,
           platform,
           status: 'DISCONNECTED',
-          accessMode: 'browser_session',
+          accessMode: 'agent_reach',
           loginStatus: 'DISCONNECTED',
           sessionStatus: 'NONE',
           collectionVerified: false,
           collectionStatus: 'NOT_VERIFIED',
-          officialWebsiteUrl,
+          capabilityStatus:
+            spec.level === 'experimental' ? 'EXPERIMENTAL' : 'AUTHENTICATION_REQUIRED',
+          officialWebsiteUrl: spec.officialUrl,
           permissions: [],
         })),
       });

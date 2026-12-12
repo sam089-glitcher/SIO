@@ -58,7 +58,7 @@ connection.on('error', (err) => {
 const ingestionWorker = new Worker<IngestionJobData>(
   QUEUE_NAMES.TASK_INGESTION,
   async (job) => {
-    logger.info({ jobId: job.id, taskId: job.data.taskId }, 'Running browser-session ingestion job');
+    logger.info({ jobId: job.id, taskId: job.data.taskId }, 'Running Agent Reach ingestion job');
     return processIngestionJob(
       prisma,
       aiQueue,
@@ -67,7 +67,8 @@ const ingestionWorker = new Worker<IngestionJobData>(
       job.attemptsMade
     );
   },
-  { connection, concurrency: Math.min(concurrency, 3), lockDuration: 180000, stalledInterval: 60000 }
+  // Cap concurrency at 2 so parallel BullMQ jobs remain within Agent Reach's SITE_SLOTS=2 / BROWSER_SLOTS=4 locks
+  { connection, concurrency: Math.min(concurrency, 2), lockDuration: 240000, stalledInterval: 60000 }
 );
 
 const aiWorker = new Worker<AIJobData>(
@@ -133,6 +134,28 @@ async function scheduleDueTasks() {
 
     for (const task of dueTasks) {
       const nextRunAt = new Date(Date.now() + task.frequencyMinutes * 60 * 1000);
+
+      const inFlight = await prisma.processingJob.findFirst({
+        where: {
+          taskId: task.id,
+          jobType: 'INGESTION',
+          status: { in: ['QUEUED', 'ACTIVE', 'RETRYING'] },
+        },
+        select: { id: true },
+      });
+
+      if (inFlight) {
+        await prisma.monitoringTask.update({
+          where: { id: task.id },
+          data: { nextRunAt },
+        });
+        logger.debug(
+          { taskId: task.id, existingJobId: inFlight.id },
+          'Skipping duplicate scheduled ingestion enqueue while existing run is active/queued'
+        );
+        continue;
+      }
+
       await prisma.monitoringTask.update({
         where: { id: task.id },
         data: { nextRunAt },
@@ -148,11 +171,21 @@ async function scheduleDueTasks() {
         },
       });
 
-      const bullJob = await ingestionQueue.add('scheduled-task', {
-        processingJobId: dbJob.id,
-        organisationId: task.organisationId,
-        taskId: task.id,
-      });
+      const bullJob = await ingestionQueue.add(
+        'scheduled-task',
+        {
+          processingJobId: dbJob.id,
+          organisationId: task.organisationId,
+          taskId: task.id,
+        },
+        {
+          jobId: `ingestion-${dbJob.id}`,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 10000 },
+          removeOnComplete: 200,
+          removeOnFail: 200,
+        }
+      );
 
       await prisma.processingJob.update({
         where: { id: dbJob.id },

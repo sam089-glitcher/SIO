@@ -74,9 +74,13 @@ export interface NormalizedDiscoveredPost {
   comments: NormalizedComment[];
   provenance: {
     connector: string;
-    accessMode: 'browser_session' | 'oauth' | 'app_bearer' | 'public_readonly';
+    accessMode: 'browser_session' | 'oauth' | 'app_bearer' | 'public_readonly' | 'agent_reach';
     fetchedAt: string;
     apiEndpoint: string;
+    sourceProvider?: 'agent_reach' | 'legacy_playwright';
+    backend?: string;
+    commentsStatus?: 'COLLECTED' | 'PARTIAL' | 'UNSUPPORTED' | 'UNAVAILABLE' | 'NONE';
+    commentsNote?: string;
   };
 }
 

@@ -11,7 +11,8 @@ import {
   safeErrorForDatabase,
   sanitizeDatabaseText,
 } from '@sio/shared';
-import { normalizeInstagramPostDetail } from '../../shared/src/connectors/instagram.browser.connector';
+import { canonicalizeInstagramPostUrl, extractInstagramCommentsFromPayload, instagramProfileUrl, normalizeInstagramPostDetail, parseInstagramCount, parseInstagramResponsePayload } from '../../shared/src/connectors/instagram.browser.connector';
+import { finiteEngagementCount } from '../../shared/src/persistence';
 
 describe('SIO Workers, Browser Session Manager & Connector Registry Tests', () => {
   it('computes deterministic normalized content hashes for deduplication', () => {
@@ -38,6 +39,37 @@ describe('SIO Workers, Browser Session Manager & Connector Registry Tests', () =
     expect(post?.engagement).toEqual({ likes: 12, comments: 1 });
     expect(post?.comments[0].externalId).toBe('55');
     expect(post?.comments[0].metadata?.author).toBe('visitor');
+    expect(post?.comments[0].metadata?.username).toBe('visitor');
+    expect(post?.comments[0].metadata?.profileUrl).toBe('https://www.instagram.com/visitor/');
+    expect(instagramProfileUrl('@visitor.name')).toBe('https://www.instagram.com/visitor.name/');
+    expect(instagramProfileUrl('not/a/profile')).toBeUndefined();
+  });
+
+  it('rejects malformed Instagram metrics and never passes NaN counts into persistence', () => {
+    expect(parseInstagramCount('.')).toBeUndefined();
+    expect(parseInstagramCount('1,516')).toBe(1516);
+    expect(parseInstagramCount('1.5K')).toBe(1500);
+    expect(finiteEngagementCount(Number.NaN, 3)).toBe(3);
+    expect(finiteEngagementCount(Number.POSITIVE_INFINITY)).toBe(0);
+    const post = normalizeInstagramPostDetail({
+      url: 'https://www.instagram.com/p/ABC123/', caption: 'Caption',
+      likes: Number.NaN, commentCount: Number.NaN, comments: [],
+    });
+    expect(post?.engagement).toEqual({});
+  });
+
+  it('rejects numeric counters and comment permalinks as posts while retaining real JSON comments', () => {
+    expect(canonicalizeInstagramPostUrl('https://www.instagram.com/p/DgaTC-RMI5L/c/18020029110000836/')).toBeNull();
+    expect(canonicalizeInstagramPostUrl('https://www.instagram.com/reel/ABC123/?utm_source=x')).toBe('https://www.instagram.com/reel/ABC123/');
+    const comments = extractInstagramCommentsFromPayload({ comments: [
+      { pk: 'real-1', text: 'Where can I get more details?', created_at: 1700000000, owner: { username: 'public_user', full_name: 'Public User' } },
+      { pk: 'counter', text: '1,516', created_at: 1700000000, owner: { username: 'public_user' } },
+      { pk: 'ui', text: 'View replies', created_at: 1700000000, owner: { username: 'public_user' } },
+    ] });
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toMatchObject({ externalId: 'real-1', author: 'public_user', username: 'public_user', displayName: 'Public User', text: 'Where can I get more details?' });
+    expect(parseInstagramResponsePayload('for (;;);{"comments":[{"text":"ok"}]}')).toEqual({ comments: [{ text: 'ok' }] });
+    expect(parseInstagramResponsePayload('{invalid')).toBeNull();
   });
 
   it('registers all four independent browser-session connectors', () => {

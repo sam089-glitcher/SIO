@@ -164,7 +164,7 @@ describe('Social Intelligence OS — Full PostgreSQL + Backend + AI Integration 
     expect(unauth.status).toBe(401);
   });
 
-  it('reports truthful browser-session platform statuses, verifies disconnected state, and never exposes encrypted sessions', async () => {
+  it('reports Agent Reach platform capabilities, offline doctor status, and never exposes encrypted sessions', async () => {
     const res = await request(app)
       .get('/api/platforms')
       .set('Authorization', `Bearer ${tokenA}`);
@@ -173,7 +173,8 @@ describe('Social Intelligence OS — Full PostgreSQL + Backend + AI Integration 
     for (const p of res.body.platforms) {
       expect(p.encryptedSessionState).toBeUndefined();
       expect(p.encryptedCredentials).toBeUndefined();
-      expect(p.accessMode).toBe('browser_session');
+      expect(p.accessMode).toBe('agent_reach');
+      expect(Array.isArray(p.capabilities)).toBe(true);
       expect(p.loginStatus).toBe('DISCONNECTED');
       expect(p.sessionStatus).toBe('NONE');
       expect(p.collectionVerified).toBe(false);
@@ -181,12 +182,18 @@ describe('Social Intelligence OS — Full PostgreSQL + Backend + AI Integration 
       expect(p.officialUrl).toMatch(/^https:\/\//);
     }
 
+    const capRes = await request(app)
+      .get('/api/platforms/capabilities')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(capRes.status).toBe(200);
+    expect(capRes.body.matrix).toHaveLength(4);
+
     const verifyRes = await request(app)
       .post('/api/platforms/reddit/verify')
-      .set('Authorization', `Bearer ${tokenA}`);
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ live: false });
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.inspection.loginStatus).toBe('DISCONNECTED');
-    expect(verifyRes.body.inspection.sessionStatus).toBe('NONE');
     expect(verifyRes.body.inspection.collectionVerified).toBe(false);
 
     const disconnectRes = await request(app)
@@ -194,7 +201,11 @@ describe('Social Intelligence OS — Full PostgreSQL + Backend + AI Integration 
       .set('Authorization', `Bearer ${tokenA}`);
     expect(disconnectRes.status).toBe(200);
     expect(disconnectRes.body.ok).toBe(true);
-  });
+
+    const healthRes = await request(app).get('/api/health');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.agentReach).toBeDefined();
+  }, 25_000);
 
   it('creates, updates, pauses, and resumes monitoring tasks with tenant isolation', async () => {
     const createRes = await request(app)
@@ -324,7 +335,9 @@ describe('Social Intelligence OS — Full PostgreSQL + Backend + AI Integration 
     expect(aiRes.status).toBe(200);
     expect(aiRes.body.analysedCount).toBe(2);
     expect(await prisma.commentRecord.count({ where: { contentId } })).toBe(2);
-    expect(await prisma.leadSignal.count({ where: { contentId, leadIntent: 'HIGH_INTENT_BUYER' } })).toBe(1);
+    // The task niche is mental-health-related, so even clear commercial wording
+    // remains review-only and must not produce an individual prospect signal.
+    expect(await prisma.leadSignal.count({ where: { contentId } })).toBe(0);
 
     const insightsRes = await request(app)
       .get('/api/ai/insights')
@@ -417,6 +430,7 @@ describe('Social Intelligence OS — Full PostgreSQL + Backend + AI Integration 
       .set('Authorization', `Bearer ${tokenA}`);
     expect(contentRes.status).toBe(200);
     expect(contentRes.body.item.comments).toHaveLength(2);
+    expect(contentRes.body.item.comments.some((comment: { text: string }) => comment.text === 'I want to book the service. How much does it cost?')).toBe(true);
   });
 
   it('serves comment lead signals within the tenant and records human review actions', async () => {

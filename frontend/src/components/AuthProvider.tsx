@@ -37,7 +37,7 @@ const AuthContext = createContext<AuthContextValue>({
   logout: async () => {},
 });
 
-const PUBLIC_PATHS = ['/login', '/register'];
+const PUBLIC_PATHS = ['/', '/login', '/register'];
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);

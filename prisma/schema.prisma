@@ -122,6 +122,28 @@ enum LeadReviewStatus {
   DISMISSED
 }
 
+enum UniversalSearchMode {
+  QUICK
+  DEEP
+  TREND
+}
+
+enum UniversalSearchStatus {
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum SearchProviderAvailability {
+  AVAILABLE
+  PARTIAL
+  RATE_LIMITED
+  UNAVAILABLE_WITHOUT_AUTH
+  PROVIDER_NOT_CONFIGURED
+  ERROR
+}
+
 model Organisation {
   id                     String   @id @default(uuid()) @db.Uuid
   name                   String
@@ -153,6 +175,7 @@ model Organisation {
   auditLogs           AuditLog[]
   notifications       Notification[]
   leadSignals         LeadSignal[]
+  universalSearches   UniversalSearchRun[]
 
   @@index([deletedAt])
 }
@@ -217,6 +240,7 @@ model User {
   auditLogs       AuditLog[]
   notifications   Notification[]
   reviewedLeadSignals LeadSignal[] @relation("LeadReviewer")
+  universalSearches   UniversalSearchRun[] @relation("UniversalSearchCreator")
 
   @@index([organisationId])
   @@index([roleId])
@@ -228,7 +252,7 @@ model PlatformConnection {
   organisationId        String           @db.Uuid
   platform              SocialPlatform
   status                ConnectionStatus @default(DISCONNECTED)
-  accessMode            String           @default("browser_session")
+  accessMode            String           @default("agent_reach")
   loginStatus           LoginStatus      @default(DISCONNECTED)
   sessionStatus         SessionStatus    @default(NONE)
   collectionVerified    Boolean          @default(false)
@@ -243,8 +267,10 @@ model PlatformConnection {
   rateLimitLimit        Int?
   rateLimitResetAt      DateTime?
   lastSessionCheckAt    DateTime?
+  lastDiagnosticAt      DateTime?
   lastSyncedAt          DateTime?
   lastError             String?
+  capabilityStatus      String           @default("NOT_VERIFIED")
   metadata              Json?
   createdAt             DateTime         @default(now())
   updatedAt             DateTime         @updatedAt
@@ -270,9 +296,11 @@ model MonitoringTask {
   dateTo           DateTime?
   retentionDays    Int              @default(90)
   searchConfig     Json?
-  isActive         Boolean          @default(true)
-  lastRunAt        DateTime?
-  nextRunAt        DateTime?
+  isActive                Boolean          @default(true)
+  lastRunAt               DateTime?
+  nextRunAt               DateTime?
+  lastRunCapabilityStatus String?
+  lastRunDiagnostics      Json?
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
   deletedAt        DateTime?
@@ -350,10 +378,13 @@ model ContentMetadata {
   shareCount      Int      @default(0)
   viewCount       Int      @default(0)
   engagementScore Float    @default(0)
-  connectorName   String
-  accessMode      String
-  apiEndpoint     String
-  topicMetadata   Json?
+  connectorName            String
+  accessMode               String
+  apiEndpoint              String
+  sourceProvider           String   @default("legacy_playwright")
+  sourceBackend            String?
+  commentsExtractionStatus String   @default("UNKNOWN")
+  topicMetadata            Json?
   provenance      Json
   fetchedAt       DateTime @default(now())
   createdAt       DateTime @default(now())
@@ -645,4 +676,100 @@ model Notification {
   user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([organisationId, readAt, createdAt])
+}
+
+model UniversalSearchRun {
+  id                   String                @id @default(uuid()) @db.Uuid
+  organisationId       String?               @db.Uuid
+  createdById          String?               @db.Uuid
+  rawQuery             String
+  normalizedQuery      String
+  mode                 UniversalSearchMode   @default(QUICK)
+  platforms            SocialPlatform[]
+  filters              Json?
+  status               UniversalSearchStatus @default(RUNNING)
+  totalResults         Int                   @default(0)
+  uniqueAuthors        Int?
+  authorsObservedCount Int                   @default(0)
+  executionTimeMs      Int                   @default(0)
+  insightsReport       Json?
+  errorMessage         String?
+  createdAt            DateTime              @default(now())
+  completedAt          DateTime?
+
+  organisation    Organisation?                 @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  createdBy       User?                         @relation("UniversalSearchCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  platformReports UniversalSearchPlatformReport[]
+  results         UniversalSearchResult[]
+
+  @@index([organisationId, createdAt])
+  @@index([normalizedQuery, createdAt])
+  @@index([status])
+}
+
+model UniversalSearchPlatformReport {
+  id             String                     @id @default(uuid()) @db.Uuid
+  searchRunId    String                     @db.Uuid
+  platform       SocialPlatform
+  providerId     String
+  providerLabel  String
+  availability   SearchProviderAvailability
+  resultCount    Int                        @default(0)
+  elapsedMs      Int                        @default(0)
+  statusMessage  String
+  requiresAuth   Boolean                    @default(false)
+  limitations    String[]                   @default([])
+  createdAt      DateTime                   @default(now())
+
+  searchRun UniversalSearchRun @relation(fields: [searchRunId], references: [id], onDelete: Cascade)
+
+  @@unique([searchRunId, platform])
+  @@index([searchRunId])
+}
+
+model UniversalSearchResult {
+  id                  String          @id @default(uuid()) @db.Uuid
+  searchRunId         String          @db.Uuid
+  platform            SocialPlatform
+  externalId          String
+  canonicalUrl        String
+  contentHash         String
+  sourceProvider      String
+  sourceType          String          @default("post")
+  title               String?
+  text                String
+  authorName          String?
+  authorHandle        String?
+  communityOrChannel  String?
+  language            String?
+  hashtags            String[]        @default([])
+  publishedAt         DateTime?
+  likeCount           Int?
+  commentCount        Int?
+  shareCount          Int?
+  viewCount           Int?
+  engagementScore     Float           @default(0)
+  relevanceScore      Float           @default(0)
+  sentiment           SentimentLabel?
+  sentimentScore      Float?
+  confidence          Float?
+  primaryTopic        String?
+  topicCluster        String?
+  safetyLevel         SafetyLevel     @default(NONE)
+  safetyReason        String?
+  extractedKeywords   String[]        @default([])
+  identifiedQuestions String[]        @default([])
+  isDuplicate         Boolean         @default(false)
+  duplicateOfId       String?         @db.Uuid
+  rawMetadata         Json?
+  createdAt           DateTime        @default(now())
+
+  searchRun UniversalSearchRun @relation(fields: [searchRunId], references: [id], onDelete: Cascade)
+
+  @@unique([searchRunId, platform, externalId])
+  @@index([searchRunId, platform])
+  @@index([searchRunId, sentiment])
+  @@index([searchRunId, publishedAt])
+  @@index([searchRunId, engagementScore])
+  @@index([contentHash])
 }

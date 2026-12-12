@@ -125,8 +125,11 @@ analyticsRouter.get(
             shareCount: true,
             viewCount: true,
             engagementScore: true,
+            sourceProvider: true,
+            commentsExtractionStatus: true,
           },
         },
+        _count: { select: { comments: true } },
       },
     });
 
@@ -138,7 +141,10 @@ analyticsRouter.get(
         analysed: number;
         totalLikes: number;
         totalComments: number;
+        scrapedComments: number;
+        agentReachPosts: number;
         avgEngagementScore: number;
+        commentsBreakdown: Record<string, number>;
       }
     >();
 
@@ -149,12 +155,19 @@ analyticsRouter.get(
         analysed: 0,
         totalLikes: 0,
         totalComments: 0,
+        scrapedComments: 0,
+        agentReachPosts: 0,
         avgEngagementScore: 0,
+        commentsBreakdown: {},
       };
       entry.posts += 1;
       if (c.processingStatus === 'ANALYSED') entry.analysed += 1;
       entry.totalLikes += c.metadata?.likeCount || 0;
       entry.totalComments += c.metadata?.commentCount || 0;
+      entry.scrapedComments += c._count.comments;
+      if (c.metadata?.sourceProvider === 'agent_reach') entry.agentReachPosts += 1;
+      const cStatus = c.metadata?.commentsExtractionStatus || 'UNKNOWN';
+      entry.commentsBreakdown[cStatus] = (entry.commentsBreakdown[cStatus] || 0) + 1;
       entry.avgEngagementScore += c.metadata?.engagementScore || 0;
       summary.set(c.platform, entry);
     }

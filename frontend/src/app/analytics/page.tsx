@@ -31,7 +31,10 @@ interface PlatformAnalytics {
     analysed: number;
     totalLikes: number;
     totalComments: number;
+    scrapedComments?: number;
+    agentReachPosts?: number;
     avgEngagementScore: number;
+    commentsBreakdown?: Record<string, number>;
   }>;
 }
 
@@ -118,19 +121,35 @@ export default function AnalyticsPage() {
             <h2 className="font-display text-base font-semibold text-white">Discovery by Platform</h2>
             <p className="mb-4 text-[11px] text-muted">Total and analysed posts per source</p>
             {platData && platData.platforms.length > 0 ? (
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={platData.platforms}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
-                    <XAxis dataKey="platform" stroke="#b5868b" fontSize={10} tickLine={false} axisLine={false} />
-                    <YAxis stroke="#b5868b" fontSize={10} allowDecimals={false} tickLine={false} axisLine={false} />
-                    <Tooltip
-                      contentStyle={{ backgroundColor: '#260e11', borderColor: 'rgba(255,255,255,0.12)', borderRadius: '14px', fontSize: 11, color: '#fff' }}
-                    />
-                    <Bar dataKey="posts" name="Total Posts" fill="#ec5f63" radius={[8, 8, 0, 0]} maxBarSize={44} />
-                    <Bar dataKey="analysed" name="Analysed" fill="#f4e59e" radius={[8, 8, 0, 0]} maxBarSize={44} />
-                  </BarChart>
-                </ResponsiveContainer>
+              <div className="space-y-4">
+                <div className="h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={platData.platforms}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                      <XAxis dataKey="platform" stroke="#b5868b" fontSize={10} tickLine={false} axisLine={false} />
+                      <YAxis stroke="#b5868b" fontSize={10} allowDecimals={false} tickLine={false} axisLine={false} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#260e11', borderColor: 'rgba(255,255,255,0.12)', borderRadius: '14px', fontSize: 11, color: '#fff' }}
+                      />
+                      <Bar dataKey="posts" name="Total Posts" fill="#ec5f63" radius={[8, 8, 0, 0]} maxBarSize={44} />
+                      <Bar dataKey="analysed" name="Analysed" fill="#f4e59e" radius={[8, 8, 0, 0]} maxBarSize={44} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {platData.platforms.map((p) => (
+                    <div key={p.platform} className="rounded-2xl border border-white/[0.07] bg-[#1e0b0e] px-3 py-2 text-[11px]">
+                      <div className="flex items-center justify-between font-semibold text-white">
+                        <span>{p.platform}</span>
+                        <span className="text-cream">{p.agentReachPosts ?? 0} via Agent Reach</span>
+                      </div>
+                      <div className="mt-1 text-muted">
+                        Saved comments: {p.scrapedComments ?? 0} · Unsupported:{' '}
+                        {p.commentsBreakdown?.UNSUPPORTED ?? 0} · Partial: {p.commentsBreakdown?.PARTIAL ?? 0}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : (
               <EmptyState title="No platform data yet" description="Run a monitoring task to populate platform analytics." />

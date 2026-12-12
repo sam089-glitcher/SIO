@@ -18,9 +18,11 @@ import { contentRouter } from './routes/content.routes';
 import { platformsRouter } from './routes/platforms.routes';
 import { reviewsRouter } from './routes/reviews.routes';
 import { leadsRouter } from './routes/leads.routes';
+import { searchRouter } from './routes/search.routes';
 import { settingsRouter } from './routes/settings.routes';
 import { tasksRouter } from './routes/tasks.routes';
 import { checkAIServiceHealth } from './services/aiClient';
+import { getAgentReachDoctorSnapshot } from './services/agentReachService';
 import { checkRedisHealth } from './services/queue';
 
 export function createApp() {
@@ -85,10 +87,11 @@ export function createApp() {
   app.use('/api/auth', authLimiter);
 
   app.get('/api/health', async (_req, res) => {
-    const [dbOk, redisOk, aiHealth] = await Promise.all([
+    const [dbOk, redisOk, aiHealth, agentReach] = await Promise.all([
       checkDatabaseConnection(),
       checkRedisHealth(),
       checkAIServiceHealth(),
+      getAgentReachDoctorSnapshot().catch(() => null),
     ]);
     return res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'ok' : 'degraded',
@@ -97,7 +100,15 @@ export function createApp() {
         postgres: dbOk,
         redis: redisOk,
         aiService: aiHealth.healthy,
+        agentReach: Boolean(agentReach?.installed),
       },
+      agentReach: agentReach
+        ? {
+            installed: agentReach.installed,
+            version: agentReach.version,
+            checkedAt: agentReach.checkedAt,
+          }
+        : { installed: false, version: null },
     });
   });
 
@@ -107,6 +118,7 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api/platforms', platformsRouter);
   app.use('/api/tasks', tasksRouter);
+  app.use('/api/search', searchRouter);
   app.use('/api/content', contentRouter);
   app.use('/api/ai', aiRouter);
   app.use('/api/reviews', reviewsRouter);
